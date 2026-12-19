@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch: {}   # 수동 배포 트리거
+  # 유튜브 변경에 맞춰 yt-dlp를 최신으로 유지하기 위해 매주 월요일 04:00(KST) 다시 빌드·배포한다.
+  schedule:
+    - cron: "0 19 * * 0"
 
 jobs:
   build-and-push:
@@ -38,6 +41,9 @@ jobs:
             ${{ env.IMAGE }}:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # 빌드마다 yt-dlp·yt-dlp-ejs·Deno를 새로 받게 한다(Dockerfile의 DEPS_REFRESH 참고).
+          build-args: |
+            DEPS_REFRESH=${{ github.run_id }}
 
   deploy:
     needs: build-and-push

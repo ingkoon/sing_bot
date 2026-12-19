@@ -6,8 +6,14 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg libopus0 curl unzip ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# 유튜브는 플레이어를 자주 바꾸므로 yt-dlp·yt-dlp-ejs·Deno를 빌드마다 최신으로 받아야 한다.
+# 값이 바뀌면 이 아래 레이어의 빌드 캐시가 무효화된다(워크플로가 실행 ID를 넘김).
+# 이 값이 없으면 requirements.txt가 그대로인 한 캐시된 옛 yt-dlp가 계속 쓰여 n-challenge 해독이 실패한다.
+ARG DEPS_REFRESH=manual
+
 # Deno: yt-dlp의 n-challenge(서명 해독) JS 런타임. /usr/local/bin/deno 로 설치되어 PATH에 잡힘.
-RUN curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh
+RUN echo "deps refresh: ${DEPS_REFRESH}" \
+    && curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh
 
 WORKDIR /app
 
