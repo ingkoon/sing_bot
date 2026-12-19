@@ -1,6 +1,9 @@
 # [voice] extra: discord.py 2.6+ 음성 연결에 필요한 davey(DAVE E2EE)+PyNaCl 포함.
 # 없으면 음성 채널 입장 시 RuntimeError: davey library needed in order to use voice.
 discord.py[voice]
+# davey 0.2.x(2026-11~)는 discord.py 2.7.1과 함께 쓰면 음성 연결·DAVE 핸드셰이크는 성공하지만
+# 듣는 사람에게 소리가 전혀 들리지 않는다(초록 테두리만 깜빡임). discord.py가 0.2를 지원할 때까지 0.1.x로 고정.
+davey>=0.1.7,<0.2
 # [default] extras: brotli/certifi/mutagen/pycryptodomex/websockets 포함 (n-challenge 등 안정성↑)
 yt-dlp[default]
 # bgutil POT 공급자 클라이언트 플러그인 (사이드카 HTTP 서버와 통신)
