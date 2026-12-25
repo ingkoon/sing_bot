@@ -359,7 +359,27 @@ async def ensure_voice(ctx) -> discord.VoiceClient:
         return vc
     return await ctx.author.voice.channel.connect()
 
-def start_playback(vc: discord.VoiceClient, track: dict, guild_player: GuildMusicPlayer, loop: asyncio.AbstractEventLoop):
+def player_is_active(guild_player: GuildMusicPlayer, vc: Optional[discord.VoiceClient]) -> bool:
+    """playing 플래그가 실제 음성 상태와 맞는지 확인한다.
+    음성 끊김·재연결 경합 등으로 플래그만 True로 남으면 이후 !p가 영영 재생을 시작하지 못하므로,
+    실제로 재생/일시정지 중이 아니면 플래그를 초기화(자가 복구)한다."""
+    if not guild_player.playing:
+        return False
+    if vc and vc.is_connected() and (vc.is_playing() or vc.is_paused()):
+        return True
+    print("[WARN] playing 플래그가 실제 음성 상태와 어긋나 초기화합니다.")
+    guild_player.playing = False
+    guild_player.current = None
+    return False
+
+def start_playback(vc: discord.VoiceClient, track: dict, guild_player: GuildMusicPlayer, loop: asyncio.AbstractEventLoop) -> bool:
+    """재생을 시작하면 True. 이미 다른 소리가 재생 중이면 곡을 큐 맨 앞에 되돌리고 False
+    (재생 중인 곡이 끝나면 after_play → handle_after_track 이 이어서 재생한다)."""
+    if vc.is_playing() or vc.is_paused():
+        print("[WARN] 이미 재생 중이라 곡을 큐 맨 앞으로 되돌립니다.")
+        guild_player.queue.insert(0, track)
+        return False
+
     ffmpeg_opts = {
         'before_options': (
             '-reconnect 1 '
@@ -387,7 +407,15 @@ def start_playback(vc: discord.VoiceClient, track: dict, guild_player: GuildMusi
             print(f"[재생 에러] {error}")
         loop.call_soon_threadsafe(asyncio.create_task, handle_after_track(vc, guild_player, track))
 
-    vc.play(audio_source, after=after_play)
+    try:
+        vc.play(audio_source, after=after_play)
+    except Exception:
+        # 재생 시작 실패 시 상태를 되돌려 playing 플래그가 True로 고착되지 않게 한다.
+        guild_player.playing = False
+        guild_player.current = None
+        audio_source.cleanup()
+        raise
+    return True
 
 async def handle_after_track(vc: discord.VoiceClient, guild_player: GuildMusicPlayer, track: dict):
     await asyncio.sleep(0.5)
@@ -418,9 +446,13 @@ async def handle_after_track(vc: discord.VoiceClient, guild_player: GuildMusicPl
 
     if next_track is not None:
         loop = asyncio.get_event_loop()
-        start_playback(vc, next_track, guild_player, loop)
+        try:
+            started = start_playback(vc, next_track, guild_player, loop)
+        except Exception as e:
+            print(f"[WARN] 다음 곡 재생 시작 실패: {e}")
+            return
         # 곡이 실제로 바뀐 경우에만 안내(한 곡 반복으로 같은 곡 재생 시엔 생략)
-        if guild_player.text_channel is not None and next_track is not track:
+        if started and guild_player.text_channel is not None and next_track is not track:
             try:
                 await guild_player.text_channel.send(embed=build_now_playing_embed(next_track, guild_player))
             except Exception as e:
@@ -445,19 +477,19 @@ async def handle_after_track(vc: discord.VoiceClient, guild_player: GuildMusicPl
         print("[WARN] 비정상 조기 종료 → 채널 유지")
 
 async def maybe_start_playing(ctx, guild_player: GuildMusicPlayer):
-    if guild_player.playing:
+    vc = ctx.guild.voice_client
+    if player_is_active(guild_player, vc):
         return
     if not guild_player.has_next_track():
         return
-    vc = ctx.guild.voice_client
     if vc is None or not vc.is_connected():
         vc = await ensure_voice(ctx)
     first_track = guild_player.pop_next_track()
     guild_player.playing = True
     guild_player.text_channel = ctx.channel
     loop = asyncio.get_event_loop()
-    start_playback(vc, first_track, guild_player, loop)
-    await ctx.send(embed=build_now_playing_embed(first_track, guild_player))
+    if start_playback(vc, first_track, guild_player, loop):
+        await ctx.send(embed=build_now_playing_embed(first_track, guild_player))
 
 # =========================
 # Commands
@@ -475,15 +507,16 @@ async def join(ctx):
 async def out(ctx):
     player = get_player(ctx.guild.id)
     vc = ctx.guild.voice_client
+    # 음성 연결이 없어도 상태는 항상 초기화한다(꼬인 재생 상태를 !out으로 풀 수 있게).
+    player.queue.clear()
+    player.playing = False
+    player.current = None
+    player.loop_mode = LOOP_OFF
+    player.skip_requested = False
+    player.text_channel = None
     if vc and vc.is_connected():
         ch_name = vc.channel.name
         await vc.disconnect()
-        player.queue.clear()
-        player.playing = False
-        player.current = None
-        player.loop_mode = LOOP_OFF
-        player.skip_requested = False
-        player.text_channel = None
         embed = discord.Embed(color=0x00ff56)
         embed.add_field(name=":regional_indicator_b::regional_indicator_y::regional_indicator_e:", value=f"{ch_name} 에서 나갔습니다.", inline=False)
         await ctx.send(embed=embed)
@@ -663,8 +696,8 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
         pos = len(player.queue)
         await channel.send(embed=build_added_embed(track_info, pos))
 
-        if not player.playing:
-            vc = guild.voice_client
+        vc = guild.voice_client
+        if not player_is_active(player, vc):
             if vc is None or not vc.is_connected():
                 if member and member.voice and member.voice.channel:
                     vc = await member.voice.channel.connect()
@@ -673,8 +706,8 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
                 player.playing = True
                 player.text_channel = channel
                 loop = asyncio.get_event_loop()
-                start_playback(vc, first_track, player, loop)
-                await channel.send(embed=build_now_playing_embed(first_track, player))
+                if start_playback(vc, first_track, player, loop):
+                    await channel.send(embed=build_now_playing_embed(first_track, player))
 
 @bot.command(name="skip")
 async def skip_track(ctx):

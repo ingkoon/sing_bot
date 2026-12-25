@@ -17,6 +17,9 @@ RUN echo "deps refresh: ${DEPS_REFRESH}" \
 
 WORKDIR /app
 
+# print() 로그가 버퍼에 갇혀 docker logs에 안 보이는 문제 방지
+ENV PYTHONUNBUFFERED=1
+
 # 의존성 먼저 설치(레이어 캐시 활용)
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
